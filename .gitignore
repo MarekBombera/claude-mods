@@ -1,0 +1,10 @@
+# Only the published plugins are tracked; local-only mods stay out.
+/tidy-chat/
+/context-meter/
+
+# Engine typings are generated per machine.
+.claude-plugin/types/
+*/.claude-plugin/types/
+
+.DS_Store
+node_modules/

@@ -1,0 +1,16 @@
+{
+  "name": "claude-mods",
+  "owner": {
+    "name": "Marek Bombera"
+  },
+  "metadata": {
+    "description": "Claude Code mods: panels and bands that show what Claude is doing."
+  },
+  "plugins": [
+    {
+      "name": "progress",
+      "source": "./progress",
+      "description": "A side panel with three tabs (Agents, Context, Waiting) and a progress band above the prompt: live subagents, what fills the context window, and the questions Claude is waiting on you for."
+    }
+  ]
+}
