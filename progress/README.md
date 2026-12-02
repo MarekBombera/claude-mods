@@ -1,8 +1,8 @@
 <h1 align="center">progress</h1>
 
 <p align="center">
-  <strong>See what Claude Code is doing, and what it is waiting on you for.</strong><br>
-  A band above the prompt with the current task, and a side panel with three tabs: Agents, Context and Waiting.
+  <strong>See what Claude Code is doing.</strong><br>
+  A band above the prompt with the current task, and a side panel with two tabs: Agents and Context.
 </p>
 
 <p align="center">
@@ -16,7 +16,6 @@
 - [The band](#the-band)
 - [Agents](#agents)
 - [Context](#context)
-- [Waiting](#waiting)
 - [Commands](#commands)
 - [Cost estimates](#cost-estimates)
 - [Limits](#limits)
@@ -31,8 +30,7 @@ In a long session it is hard to tell what Claude is on, which subagents are stil
 - **Current task.** The step Claude is on, and how many are done, above the prompt.
 - **Agents.** Every subagent with its live activity, result, time, model, tokens and estimated cost.
 - **Context.** How full the window is, what fills it, and how far it is to auto-compact.
-- **Waiting.** The questions and approvals Claude left for you, kept until they are answered.
-- **Local.** No network calls of its own and no extra model calls. It reads `.git/HEAD` for the branch name, keeps Waiting questions as plain text in Claude Code's plugin store keyed by repo path, and adds only the Waiting note and list to Claude's requests.
+- **Local.** No network calls of its own and no extra model calls. It adds nothing to Claude's requests.
 
 ## Quick start
 
@@ -46,7 +44,7 @@ In a long session it is hard to tell what Claude is on, which subagents are stil
    Or from a shell: `claude plugin marketplace add MarekBombera/claude-mods`, then `claude plugin install progress@claude-mods`.
 
 2. **Start a new session**, or run `/reload-plugins`. In a wide window the panel opens on its own; in a narrow terminal run `/agents-panel`.
-3. **Preview it.** In a fresh session, run `/progress-demo`. It fills the band, the Agents tab and the Waiting tab with fake data (Context always shows real data). The Waiting items go after about 20 seconds; the fake agents and todos stay until `/clear`.
+3. **Preview it.** In a fresh session, run `/progress-demo`. It fills the band and the Agents tab with fake data (Context always shows real data). The fake agents and todos stay until `/clear`.
 
 **Requirements.** A Claude Code build with plugin hooks modules ("mods"). That API is early access and may change between releases. Last tested on Claude Code 2.1.334.
 
@@ -82,8 +80,7 @@ The band shows while the main todo list has open items, or while a subagent runs
 
 - **What is being done now** leads: the active todo in its "-ing" form, or `Next: …` when none is active.
 - **A progress bar** and `done/total`: one segment per todo up to 14, then one proportional bar. The terminal draws a text bar.
-- **Buttons:** `● 2 waiting` opens the Waiting tab, the agents button (`2 running`) opens the panel, `✕` hides the band until the todo list changes.
-- **Waiting alone.** With no work to show and Claude idle, the band says how many items wait on you and names the oldest, with its age. Its `✕` hides it until the next new item.
+- **Buttons:** the agents button (`2 running`) opens the panel, `✕` hides the band until the todo list changes.
 - **Follows** `TodoWrite` and the newer `TaskCreate` / `TaskUpdate` tools.
 
 The band draws in the terminal, the desktop and mobile apps, and the VS Code extension.
@@ -124,45 +121,20 @@ The band draws in the terminal, the desktop and mobile apps, and the VS Code ext
 
 It updates after each turn of the main conversation. The numbers are estimates, counted the way `/context` counts them, and cost no extra requests.
 
-## Waiting
-
-<p align="center">
-  <img src="media/waiting.png" alt="The Waiting tab: the tab buttons, the Waiting on you heading with its count, and an open question with its age, branch, Reply and Done links and its id" width="420">
-</p>
-
-**How an item gets on the list.**
-
-- **Claude adds it.** The plugin gives Claude a `waiting` tool and a short system prompt note: before ending a turn that waits on you, add each question in a few words ("Push feat/login to origin?"). The tool runs without a permission prompt, since it only writes this list.
-- **Fallback: the reply.** If Claude asks without the tool, the plugin reads the end of its final message, at most 5 questions: a closing numbered list of questions, or a closing question right after a numbered list of options. A lone closing question ("Want the full breakdown?") is most often an offer, so it is skipped.
-- **Not captured:** `AskUserQuestion`. Its dialog blocks the turn until you answer, so nothing gets buried.
-
-**Working the list.**
-
-- Each row has the question, its age (amber after a day), a line of context, the git branch it was asked on, and its id (`#4`).
-- **Reply** puts `Re #4 (question): ` in the prompt box, so your answer carries the id. Where the prompt box cannot be filled, as in VS Code, it is copied to the clipboard instead.
-- **Done** ticks an item off; **Undo** under Recently cleared brings it back. **Clear all** shows from 3 open items, and is undoable too.
-- **Claude resolves items** when your message settles them. When the open list has changed, your next prompt carries the newest 5 open items with their ids.
-- **Asked again** is one item, marked `asked 2×`. Only the same words match: "Delete the staging database?" never merges with "Delete the production database?".
-
-**Where it is kept.** One list per git repository (a worktree gets its own; outside a repository, per session folder), in the plugin's store, a JSON file in your Claude Code config folder. It survives reloads, restarts and new sessions, and windows on one project share it. Open items never expire; past 200 new ones are refused, and the panel says so. Recently cleared keeps the 10 newest plus the latest batch.
-
-Subagents cannot add to the list. They report their questions to the main conversation.
-
 ## Commands
 
 | Command               | What it does                                                         |
 | --------------------- | -------------------------------------------------------------------- |
 | `/agents-panel`       | Open the panel on the Agents tab                                     |
 | `/context-panel`      | Open the panel on the Context tab and measure now                    |
-| `/waiting-panel`      | Open the panel on the Waiting tab                                    |
 | `/agents-skin <name>` | Set the avatars to `crab`, `bot` or `ghost`. With no name, list them |
-| `/progress-demo`      | Preview the band and the Agents and Waiting tabs with fake data      |
+| `/progress-demo`      | Preview the band and the Agents tab with fake data                   |
 
 <details>
 <summary><strong>Terminal keys</strong></summary>
 
-- Band: `a` opens the panel, `w` opens the Waiting tab.
-- Panel: `a`, `c`, `w` switch to Agents, Context and Waiting. On the Agents tab, `1`-`9` open the agent in that row, and `b` goes back.
+- Band: `a` opens the panel.
+- Panel: `a`, `c` switch to Agents and Context. On the Agents tab, `1`-`9` open the agent in that row, and `b` goes back.
 
 </details>
 
@@ -180,8 +152,7 @@ On a subscription plan these are list-price equivalents, not your bill. The sess
 - **Todo matching.** An agent is matched to the todo it works on by shared words. Two todos worded alike can swap.
 - **30 agent rows.** Past that the oldest finished rows go. Their tokens still count in the totals.
 - **Restarts.** An agent that was running when Claude Code restarted or the plugin reloaded shows as Ended unobserved.
-- **Reading replies is a guess.** The fallback can miss a question phrased another way, or catch a numbered item that only looks like one. Done clears it.
-- **The demo replaces the Agents tab.** `/progress-demo` swaps the current todos, agent rows and session totals for fake ones until `/clear`. Its Waiting items are never saved.
+- **The demo replaces the Agents tab.** `/progress-demo` swaps the current todos, agent rows and session totals for fake ones until `/clear`.
 - **Context categories** are told apart by the labels `/context` uses. A renamed label still shows, in grey, without details.
 
 ## Troubleshooting
@@ -190,7 +161,7 @@ Nothing shows? Mods do not load when hooks are disabled (`disableAllHooks`), in 
 
 ## Contributing
 
-The code is in [`hooks/`](./hooks): `register.tsx` (hooks, the band and the Agents tab), `context-*.ts(x)` (the Context tab), `waiting-*.ts(x)` (the Waiting tab and its tool) and `sprites.ts` (the avatars). From the repo root:
+The code is in [`hooks/`](./hooks): `register.tsx` (hooks, the band and the Agents tab), `context-*.ts(x)` (the Context tab) and `sprites.ts` (the avatars). From the repo root:
 
 ```bash
 claude plugin validate progress   # check the manifest and the hooks module

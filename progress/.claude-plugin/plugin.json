@@ -1,7 +1,7 @@
 {
   "name": "progress",
-  "version": "0.3.0",
-  "description": "A side panel with three tabs and a progress band above the prompt. Agents: each subagent with its live activity, result, time, tokens and estimated cost (as an animated pixel avatar outside the terminal). Context: how full the context window is and what fills it. Waiting: the questions and approvals Claude is waiting on you for.",
+  "version": "0.4.0",
+  "description": "A side panel with two tabs and a progress band above the prompt. Agents: each subagent with its live activity, result, time, tokens and estimated cost (as an animated pixel avatar outside the terminal). Context: how full the context window is and what fills it.",
   "author": {
     "name": "Marek Bombera"
   },

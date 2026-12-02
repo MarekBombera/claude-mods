@@ -111,56 +111,9 @@ export type ContextSnapshot = {
 }
 
 /** Which view of the panel shows. */
-export type PaneView = 'agents' | 'context' | 'waiting'
-
-// --- the Waiting view: what Claude is blocked on the person for ---
-
-/** One question, decision or approval Claude left for the person. */
-export type WaitItem = {
-  /** Per project, from 1, never reused: what Claude and the person call it by (`#4`). */
-  id: number
-  /** The question in short, as asked. */
-  question: string
-  /** One line on what it is about; '' when none was given. */
-  context: string
-  /** The git branch checked out when it was asked; '' outside a repository. */
-  branch: string
-  askedAt: number
-  /** The latest time it was asked again; `askedAt` until then. */
-  lastAskedAt: number
-  /** How often it was asked: a question asked again is not added twice. */
-  asks: number
-  /** Who put it on the list: Claude through the tool, or the mod reading Claude's reply. */
-  by: 'tool' | 'reply'
-  /** 0 while open. */
-  resolvedAt: number
-  /** Who cleared it: the person in the panel, or Claude once it was answered. */
-  resolvedBy: '' | 'you' | 'claude'
-  /** A /progress-demo item: drawn, never stored, never told to Claude. */
-  isDemo?: boolean
-}
-
-/** One project's list, as stored under `waiting:<root>` and drawn. */
-export type WaitList = {
-  /** The project root it belongs to. */
-  root: string
-  /** Bumped on every change: of two copies, the higher is the newer. */
-  rev: number
-  /** The id the next item takes. */
-  next: number
-  items: WaitItem[]
-}
+export type PaneView = 'agents' | 'context'
 
 declare module 'claude-code' {
-  // The mod's own tool, so a `tool.call` hook can match it by name.
-  interface McpToolInputs {
-    /** Add to or resolve on the person's Waiting list. */
-    mcp__progress__waiting: {
-      add?: ({ question: string; context?: string } | string)[]
-      resolve?: (number | string)[]
-    }
-  }
-
   interface PluginState {
     progress: {
       todos: Shaped<TodoItem[]>
@@ -180,18 +133,12 @@ declare module 'claude-code' {
       skin: SkinId
       /** The band was closed; it comes back with the next todo update. */
       isBandHidden: boolean
-      /** Which view of the panel shows: the agents, the context window or what waits on the person. */
+      /** Which view of the panel shows: the agents or the context window. */
       view: PaneView
       /** The latest measurement of the context window. */
       context: Shaped<ContextSnapshot>
       /** Names of the context categories the person expanded. */
       contextOpen: Shaped<string[]>
-      /** This project's waiting list, loaded from the store; what the Waiting view draws. */
-      waiting: Shaped<WaitList>
-      /** The item whose reply was just copied, for where no prompt box takes it; 0 for none. */
-      waitingCopied: number
-      /** The waiting band was closed; it comes back with the next new item. The todo band has its own flag. */
-      isWaitingBandHidden: boolean
     }
   }
 }

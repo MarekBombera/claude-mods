@@ -10,7 +10,7 @@
     {
       "name": "progress",
       "source": "./progress",
-      "description": "A side panel with three tabs (Agents, Context, Waiting) and a progress band above the prompt: live subagents, what fills the context window, and the questions Claude is waiting on you for."
+      "description": "A side panel with two tabs (Agents, Context) and a progress band above the prompt: live subagents and what fills the context window."
     }
   ]
 }

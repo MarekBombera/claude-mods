@@ -1,37 +1,10 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentStatus, BoxProps, ElementConstructor, EngineInterface, PromptSubmitInput, Register, RenderChildren } from 'claude-code'
+import type { AgentStatus, BoxProps, ElementConstructor, EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { AgentDetail, AgentRow, EndReason, PaneView, SkinId, TodoItem, TodoSummary, Tokens, ToolEntry, WaitItem, WaitList } from '../types'
+import type { AgentDetail, AgentRow, EndReason, PaneView, SkinId, TodoItem, TodoSummary, Tokens, ToolEntry } from '../types'
 
 import { EMPTY as EMPTY_CONTEXT, snapshotOf } from './context-model'
 import { contextView, percent } from './context-view'
-import {
-  EMPTY_WAIT,
-  MAX_OPEN,
-  PROMPT_SECTION,
-  TOOL_DESCRIPTION,
-  TOOL_SCHEMA,
-  addDrafts,
-  branchOfHead,
-  fmtAge,
-  isCoveredBy,
-  openItems,
-  parseWaitList,
-  pickNewer,
-  readToolInput,
-  realOpen,
-  reminderSignature,
-  reminderText,
-  reopenId,
-  resolveIds,
-  toStored,
-  trailingQuestions,
-  withoutDemo,
-} from './waiting-model'
-import type { Draft } from './waiting-model'
-import { waitingView } from './waiting-view'
-import type { Action } from './waiting-view'
-
 import { avatarSvg } from './sprites'
 import type { Mood, Role, Tier } from './sprites'
 
@@ -99,11 +72,8 @@ const isBandHidden = atom({ plugin: 'progress', key: 'isBandHidden' } as const, 
 const view = atom({ plugin: 'progress', key: 'view' } as const, 'agents')
 const context = atom({ plugin: 'progress', key: 'context' } as const, EMPTY_CONTEXT, { shape: 'context-1' })
 const contextOpen = atom({ plugin: 'progress', key: 'contextOpen' } as const, [], { shape: 'contextOpen-1' })
-const waiting = atom({ plugin: 'progress', key: 'waiting' } as const, EMPTY_WAIT, { shape: 'waiting-1' })
-const waitingCopied = atom({ plugin: 'progress', key: 'waitingCopied' } as const, 0)
-const isWaitingBandHidden = atom({ plugin: 'progress', key: 'isWaitingBandHidden' } as const, false)
 
-const isView = (value: unknown): value is PaneView => value === 'agents' || value === 'context' || value === 'waiting'
+const isView = (value: unknown): value is PaneView => value === 'agents' || value === 'context'
 
 
 // --- numbers ---------------------------------------------------------------
@@ -527,14 +497,6 @@ const refreshContext = async ($: EngineInterface) => {
   await update($, context, () => snapshotOf(usage, at))
 }
 
-// --- the waiting list ----------------------------------------------------------
-//
-// Kept in $.store under `waiting:<repository top>` (the session's root outside
-// a repository), so it outlives a window reload and carries over to the next
-// session in the project, wherever in the tree it starts: the questions left
-// open on Friday are still there on Monday. $.state holds the drawn copy,
-// which redraws the panel on a change; it alone would end with the process.
-
 // A `$` call whose failure is no reason to stop: a file that is not there.
 const quiet = async <T,>(call: () => Promise<T>): Promise<T | undefined> => {
   try {
@@ -542,214 +504,6 @@ const quiet = async <T,>(call: () => Promise<T>): Promise<T | undefined> => {
   } catch {
     return undefined
   }
-}
-
-// Said once per process and reason, in the transcript: a store that cannot be
-// read or a tool that did not register must be diagnosable, not silent.
-const said = new Set<string>()
-
-const warn = ($: EngineInterface, reason: string, text: string) => {
-  if (said.has(reason)) {
-    return
-  }
-
-  said.add(reason)
-
-  try {
-    $.ui.log(`progress: ${text}`)
-  } catch {
-    // Nowhere to say it.
-  }
-}
-
-// The repository the session's root is in: its top (a worktree's own), and
-// where its HEAD file is. Found once per root, walking up; outside a
-// repository, the root itself and no HEAD.
-const repoCache = new Map<string, { top: string; head: string }>()
-
-const repoOf = async ($: EngineInterface): Promise<{ top: string; head: string }> => {
-  const root = (await quiet(() => $.session.root())) ?? ''
-  const cached = repoCache.get(root)
-
-  if (cached !== undefined) {
-    return cached
-  }
-
-  let found = { top: root, head: '' }
-
-  for (let dir = root, depth = 0; depth < 12 && dir.startsWith('/'); depth += 1) {
-    const here = dir
-
-    if ((await quiet(() => $.fs.read(`${here}/.git/HEAD`)))?.trim()) {
-      found = { top: here, head: `${here}/.git/HEAD` }
-      break
-    }
-
-    // A worktree's `.git` is a file naming its own git directory.
-    const gitdir = await quiet(async () => /^gitdir:\s*(.+)$/m.exec(await $.fs.read(`${here}/.git`))?.[1]?.trim())
-
-    if (gitdir) {
-      found = { top: here, head: `${gitdir.startsWith('/') ? gitdir : `${here}/${gitdir}`}/HEAD` }
-      break
-    }
-
-    const parent = here.replace(/\/[^/]*$/, '')
-
-    if (parent === here || parent === '') {
-      break
-    }
-
-    dir = parent
-  }
-
-  if (root) {
-    repoCache.set(root, found)
-  }
-
-  return found
-}
-
-// The branch checked out now; '' outside a repository.
-const branchAt = async ($: EngineInterface): Promise<string> => {
-  const { head } = await repoOf($)
-
-  return head ? branchOfHead((await quiet(() => $.fs.read(head))) ?? '') : ''
-}
-
-// Changes run one at a time, each on the stored copy read fresh: a change
-// another window of the project made is built on, not written over. A store
-// that fails to read, or holds what is no list, is never written: the change
-// stays in this window's drawn copy, and the reason is said once.
-let waitingQueue: Promise<unknown> = Promise.resolve()
-
-const changeWaiting = ($: EngineInterface, change: (list: WaitList) => WaitList): Promise<WaitList> => {
-  const run = waitingQueue.then(async () => {
-    const { top } = await repoOf($)
-    const key = `waiting:${top}`
-    const drawn = await read($, waiting)
-    let raw: unknown
-    let isUnreadable = false
-
-    try {
-      raw = await $.store.get(key)
-    } catch {
-      isUnreadable = true
-    }
-
-    const stored = parseWaitList(raw)
-    const isCorrupt = !isUnreadable && raw !== undefined && stored === undefined
-    const base = pickNewer(stored, drawn, top)
-    const changed = change(base)
-
-    if (changed !== drawn) {
-      await update($, waiting, () => changed)
-    }
-
-    if (changed !== base) {
-      if (isUnreadable || isCorrupt) {
-        warn($, `read:${key}`, `the Waiting list in the store could not be ${isCorrupt ? 'understood' : 'read'}; changes stay in this window and the stored list is left as it is.`)
-      } else {
-        try {
-          await $.store.set(key, toStored(changed))
-        } catch {
-          warn($, `write:${key}`, 'the Waiting list could not be saved; changes stay in this window until a save succeeds.')
-        }
-      }
-    }
-
-    return changed
-  })
-
-  waitingQueue = run.catch(() => undefined)
-
-  return run
-}
-
-const addWaiting = async ($: EngineInterface, drafts: readonly Draft[], by: WaitItem['by']) => {
-  const [at, branch] = await Promise.all([$.clock.now(), branchAt($)])
-  let added = { ids: [] as number[], refused: [] as string[] }
-  const list = await changeWaiting($, l => {
-    const r = addDrafts(l, drafts, { at, branch, by })
-
-    added = { ids: r.ids, refused: r.refused }
-
-    return r.list
-  })
-
-  // A new question brings a closed waiting band back.
-  if (added.ids.length > 0) {
-    await update($, isWaitingBandHidden, () => false)
-  }
-
-  if (added.refused.length > 0) {
-    warn($, `full:${list.root}`, `the Waiting list is full (${MAX_OPEN} open); new questions are not added until some are cleared.`)
-  }
-
-  return { list, ...added }
-}
-
-// What the main loop's own tool call added this turn, by question: the reply
-// is still read, but a question already added in other words is not added
-// again (isCoveredBy, within this turn only).
-let addedThisTurn: string[] = []
-
-// What Claude was last told of the open items (reminderSignature); undefined
-// before the first prompt of the conversation.
-let remindedSignature: string | undefined
-
-// Prompts nobody typed: they answer no question, so they carry no reminder.
-// `sdk` is the host's turn: in the editor extension, the person's own prompt,
-// so it counts as typed where the session draws on a surface; headless
-// (`-p`, nothing drawn) it does not. A plugin's prompt counts only `asUser`.
-const AUTOMATED_ORIGINS: ReadonlySet<string> = new Set([
-  'task-notification',
-  'scheduled-trigger',
-  'peer',
-  'peer-send-message',
-  'coordinator',
-  'observer',
-  'observer-activity',
-  'channel',
-  'projects-relay',
-  'auto-continuation',
-])
-
-const isTyped = async ($: EngineInterface, origin: PromptSubmitInput['origin']) => {
-  if (AUTOMATED_ORIGINS.has(origin.kind)) {
-    return false
-  }
-
-  if (origin.kind === 'plugin') {
-    return origin.asUser === true
-  }
-
-  return origin.kind !== 'sdk' || ((await quiet(() => $.session.surfaces())) ?? []).length > 0
-}
-
-const showWaiting = async ($: EngineInterface) => {
-  await showView($, 'waiting')
-  await openPane($)
-}
-
-// Ages in the Waiting view are minutes and hours: while it shows and no agent
-// runs (whose ticker redraws every second), the clock moves once a minute.
-let minuteTicker: { cancel: () => void } | undefined
-
-const startMinuteTicker = ($: EngineInterface) => {
-  minuteTicker ??= $.clock.every(60_000, async () => {
-    try {
-      if ((await read($, view)) !== 'waiting' || (await read($, agents)).some(isRunning)) {
-        return
-      }
-
-      const t = await $.clock.now()
-
-      await update($, now, () => t)
-    } catch {
-      minuteTicker?.cancel()
-      minuteTicker = undefined
-    }
-  })
 }
 
 // --- writes ------------------------------------------------------------------
@@ -836,20 +590,6 @@ const demoAgent = (order: number, id: string, label: string, role: Role, effort:
 
 const HERO = ['Outline', 'Hero copy', 'Feature grid', 'Pricing', 'Footer']
 
-const demoWait = (id: number, question: string, context: string, at: number, asks: number): WaitItem => ({
-  id,
-  question,
-  context,
-  branch: 'feat/launch-kit',
-  askedAt: at,
-  lastAskedAt: at,
-  asks,
-  by: 'tool',
-  resolvedAt: 0,
-  resolvedBy: '',
-  isDemo: true,
-})
-
 const runDemo = async ($: EngineInterface) => {
   const t = await $.clock.now()
 
@@ -898,17 +638,6 @@ const runDemo = async ($: EngineInterface) => {
     files: [{ path: '/tmp/launch/app/page.tsx', edits: 1 }],
   }))
   await update($, now, () => t)
-  // Drawn only: toStored leaves demo items out, and Claude is never told of them.
-  await changeWaiting($, l => ({
-    ...l,
-    items: [
-      ...l.items.filter(i => !i.isDemo),
-      demoWait(901, 'Push feat/launch-kit to origin now?', 'Launch kit, CI is green', t - 3 * 86_400_000, 2),
-      demoWait(902, 'Warm or cool palette for the hero graphics?', 'The design agent waits on this', t - 2 * 3_600_000, 1),
-      demoWait(903, 'Land the page as one commit or three?', '', t - 4 * 60_000, 1),
-      { ...demoWait(900, 'Reuse the existing design tokens?', '', t - 86_400_000, 1), resolvedAt: t - 600_000, resolvedBy: 'claude' as const },
-    ],
-  }))
   startTicker($)
   void openPane($)
 
@@ -944,8 +673,6 @@ const runDemo = async ($: EngineInterface) => {
           await update($, todos, list =>
             list.map(item => (item.status === 'in_progress' ? { ...item, status: 'completed' as const } : item)),
           )
-          // The demo's waiting items go with it: they must not linger among real ones.
-          await changeWaiting($, withoutDemo)
         }
       })()
     })
@@ -968,31 +695,13 @@ export const register: Register = on => {
 
     await $.command.register({
       name: 'progress-demo',
-      description: 'Preview the band and the Agents and Waiting tabs with fake data',
+      description: 'Preview the band and the Agents tab with fake data',
     })
 
     await $.command.register({
       name: 'context-panel',
       description: 'Open the Context view (live context-window usage)',
     })
-
-    await $.command.register({
-      name: 'waiting-panel',
-      description: 'Open the Waiting view (questions and approvals Claude is waiting on you for)',
-    })
-
-    // Not behind ToolSearch: the system-prompt section names it, and a call
-    // must not cost a search first. Served at tool.call below, ahead of the
-    // permission check, so recording a question never asks for permission.
-    try {
-      await $.tool.register({ name: 'waiting', description: TOOL_DESCRIPTION, inputSchema: TOOL_SCHEMA, isDeferred: false })
-    } catch (error) {
-      warn($, 'register', `the Waiting tool could not be registered (${String(error)}); questions are only read from Claude's replies.`)
-    }
-
-    remindedSignature = undefined
-    void changeWaiting($, l => l).catch(() => undefined)
-    startMinuteTicker($)
 
     // A store that fails must not stop the session from starting: the defaults stand.
     const [stored, storedView] = await Promise.all([quiet(() => $.store.get('skin')), quiet(() => $.store.get('view'))])
@@ -1022,9 +731,6 @@ export const register: Register = on => {
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
       await resetAll($)
-      // A fresh conversation knows none of the open items: its first prompt is told.
-      remindedSignature = undefined
-      addedThisTurn = []
     }
 
     return next(e)
@@ -1033,7 +739,7 @@ export const register: Register = on => {
   on('command.run', { command: 'progress-demo' }, async $ => {
     await runDemo($)
 
-    return { text: 'Progress demo running for ~20s: see the Agents and Waiting tabs (and the band, where your surface draws one).' }
+    return { text: 'Progress demo running for ~20s: see the Agents tab (and the band, where your surface draws one).' }
   })
 
   on('command.run', { command: 'agents-panel' }, async $ => {
@@ -1042,12 +748,6 @@ export const register: Register = on => {
     await openPane($)
 
     return { text: 'Agents view opened.' }
-  })
-
-  on('command.run', { command: 'waiting-panel' }, async $ => {
-    await showWaiting($)
-
-    return { text: 'Waiting view opened.' }
   })
 
   on('command.run', { command: 'context-panel' }, async $ => {
@@ -1126,57 +826,6 @@ export const register: Register = on => {
 
     return r
   })
-
-  // The mod's own tool: Claude adds what it waits on the person for, and
-  // resolves what the person answered. Answered here, ahead of the permission
-  // check: it writes nothing but the mod's own list.
-  on('tool.call', { tool: 'mcp__progress__waiting' }, async ($, e) => {
-    // A subagent cannot reach the person: its questions go to the lead, whose call adds them.
-    if (e.agentId !== undefined) {
-      return { deny: 'Only the main conversation keeps the Waiting list. Put the question in your report instead.' }
-    }
-
-    const input = readToolInput(e as unknown as Record<string, unknown>)
-
-    if (input.add.length === 0 && input.resolve.length === 0) {
-      return { deny: 'Nothing to do: give `add` (items with a `question`) or `resolve` (ids).' }
-    }
-
-    const at = await $.clock.now()
-    let resolved: number[] = []
-
-    if (input.resolve.length > 0) {
-      await changeWaiting($, l => {
-        const r = resolveIds(l, input.resolve, 'claude', at)
-
-        resolved = r.ids
-
-        return r.list
-      })
-    }
-
-    const added = input.add.length > 0 ? await addWaiting($, input.add, 'tool') : undefined
-
-    // Only what landed counts: the reply is then not asked to add it again.
-    if (added !== undefined && added.ids.length > 0) {
-      const list = added.list
-
-      addedThisTurn = [...addedThisTurn, ...added.ids.map(id => list.items.find(i => i.id === id)?.question ?? '').filter(Boolean)]
-    }
-
-    const open = realOpen(added?.list ?? (await read($, waiting)))
-    const ids = (list: readonly number[]) => list.map(id => `#${id}`).join(', ')
-    const missed = input.resolve.filter(id => !resolved.includes(id))
-    const text = [
-      added && added.ids.length > 0 ? `On the list: ${ids(added.ids)}.` : '',
-      added && added.refused.length > 0 ? `Not added, the list is full (${MAX_OPEN} open): ${added.refused.map(q => `"${q}"`).join(', ')}. Ask the person to clear some.` : '',
-      resolved.length > 0 ? `Resolved ${ids(resolved)}.` : '',
-      missed.length > 0 ? `Not open: ${ids(missed)}.` : '',
-      `Open now: ${open.length > 0 ? ids(open.map(i => i.id)) : 'none'}.`,
-    ]
-
-    return { result: text.filter(Boolean).join(' ') }
-  }).catch(() => ({ deny: 'The Waiting list could not be changed just now.' }))
 
   // Every subagent tool call: the row's activity line, and the detail's log.
   on('tool.call', async ($, e, next) => {
@@ -1334,10 +983,6 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const id = e.agentId
 
-    if (id === undefined) {
-      addedThisTurn = []
-    }
-
     if (id !== undefined && (await read($, agents)).some(a => a.id === id && a.status !== 'running')) {
       await patchRow($, id, a => ({ ...a, status: 'running', reason: '', endedAt: 0, result: '' }))
       startTicker($)
@@ -1348,19 +993,6 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const id = e.agentId
-
-    // The main loop's reply: the questions it ends on go on the Waiting list,
-    // but for those the tool already added this turn. Either way the drawn
-    // copy is refreshed from the store, for another window's changes.
-    if (id === undefined) {
-      const added = addedThisTurn
-
-      addedThisTurn = []
-
-      const drafts = e.reason === 'answer' ? trailingQuestions(e.answer).filter(d => !isCoveredBy(d.question, added)) : []
-
-      await (drafts.length > 0 ? addWaiting($, drafts, 'reply') : changeWaiting($, l => l)).catch(() => undefined)
-    }
 
     if (id !== undefined) {
       const t = await $.clock.now()
@@ -1373,74 +1005,24 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // When to use the Waiting tool. Only where the model can call it: a request
-  // without it (a teammate's, the tool not registered) gets no section.
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
-
-    if (!e.tools.includes('mcp__progress__waiting') || e.traits.includes('teammate')) {
-      return composed
-    }
-
-    return { ...composed, sections: [...composed.sections, { id: 'progress:waiting', text: PROMPT_SECTION, scope: 'session' as const }] }
-  })
-
-  // A prompt the person sends carries the open items and their ids, so Claude
-  // can resolve what it answers. Prompt context, not the system prompt: the
-  // list changes, and a system prompt that changes breaks the prompt cache.
-  on('prompt.submit', async ($, e, next) => {
-    if (e.command !== undefined || e.isMeta || !(await isTyped($, e.origin))) {
-      return next(e)
-    }
-
-    // Read fresh: another window of the project may have changed the list.
-    // Told only when what is open changed since Claude was last told (and at
-    // a conversation's first prompt): not a reminder on every message.
-    const note = await quiet(async () => {
-      const list = await changeWaiting($, l => l)
-      const signature = reminderSignature(list)
-
-      if (signature === remindedSignature) {
-        return ''
-      }
-
-      remindedSignature = signature
-
-      return reminderText(list, await $.clock.now())
-    })
-
-    return next(note ? { ...e, context: [...(e.context ?? []), note] } : e)
-  })
-
   // --- the band above the prompt ---------------------------------------------
 
   // Shows while the main todos are open, or without its bar while an agent runs.
   // What it says first is what is being done now: the count and the crew follow.
-  //
-  // Open Waiting items add a "● 2 waiting" button. With nothing else to show
-  // and Claude idle, the band says them alone, with the oldest: the one just
-  // asked is in the reply above, the one forgotten for days is not. Not while Claude
-  // works: then nothing waits on the person yet. Closed, it comes back with the
-  // next new item.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const [list, rows, name, isHidden, chosenSkin, waitList, isWaitingHidden] = await Promise.all([
+    const [list, rows, name, isHidden, chosenSkin] = await Promise.all([
       read($, todos),
       read($, agents),
       read($, title),
       read($, isBandHidden),
       read($, skin),
-      read($, waiting),
-      read($, isWaitingBandHidden),
     ])
     const { done, total } = summarize(list)
     const running = rows.filter(isRunning).length
     const hasOpenTodos = total > 0 && done < total
-    // Demo items preview the pane, not the band.
-    const waitingOpen = realOpen(waitList)
     const isWork = hasOpenTodos || running > 0
-    const isWaitingOnly = !isWork && waitingOpen.length > 0 && !e.props.isWorking && !isWaitingHidden
 
-    if (e.props.hasSurvey || (isWork ? isHidden : !isWaitingOnly)) {
+    if (e.props.hasSurvey || !isWork || isHidden) {
       return next(e)
     }
 
@@ -1449,51 +1031,7 @@ export const register: Register = on => {
     const close = () => update($, isBandHidden, () => true)
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
-    const waitingLabel = `● ${waitingOpen.length} waiting`
     const isFlat = e.surface === 'terminal' || !('Svg' in els)
-
-    if (isWaitingOnly) {
-      // Its own flag: closing it leaves the todo band alone, and a new item brings it back.
-      const closeWaiting = () => update($, isWaitingBandHidden, () => true)
-      const lead = `${waitingOpen.length} waiting on you`
-      const oldest = waitingOpen.at(-1)!
-      const t = await quiet(() => $.clock.now())
-      const oldestLine = t === undefined ? oldest.question : `${oldest.question} (${fmtAge(t - oldest.askedAt)})`
-
-      if (isFlat) {
-        return (
-          <Box gap={1}>
-            <Text color={ACCENT}>●</Text>
-            <Box flexShrink={1} minWidth={0}>
-              <Text wrap="truncate-end">
-                <Text bold>{lead}</Text>
-                <Text dimColor> · {oldestLine}</Text>
-              </Text>
-            </Box>
-            <Button key="waiting" plain dimColor hotkey="w" onPress={() => void showWaiting($)} label="Open" />
-            <Button key="close" plain dimColor role="dismiss" onPress={closeWaiting} label="✕" />
-          </Box>
-        )
-      }
-
-      const { Svg } = els
-
-      return (
-        <Box borderStyle="round" borderColor="claude" paddingX={1} columnGap={1} flexWrap="nowrap" alignItems="center">
-          <Svg source={avatarSvg(chosenSkin, { seed: MASCOT, mood: 'idle' })} alt="Waiting on you" width={40} />
-          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-            <Text weight="semibold" wrap="truncate-end">
-              {lead}
-            </Text>
-            <Text size="caption" color="secondaryText" wrap="truncate-end">
-              {oldestLine}
-            </Text>
-          </Box>
-          <Button key="waiting" plain onPress={() => void showWaiting($)} label="Open" />
-          <Button key="close" plain dimColor role="dismiss" onPress={closeWaiting} label="✕" />
-        </Box>
-      )
-    }
 
     if (isFlat) {
       const [full, empty] = textBar(total === 0 ? 0 : done / total, 16)
@@ -1517,7 +1055,6 @@ export const register: Register = on => {
               {done}/{total}
             </Text>
           )}
-          {waitingOpen.length > 0 && <Button key="waiting" plain dimColor hotkey="w" onPress={() => void showWaiting($)} label={waitingLabel} />}
           <Button key="agents" plain dimColor hotkey="a" onPress={() => openPane($)} label={crew} />
           <Button key="close" plain dimColor role="dismiss" onPress={close} label="✕" />
         </Box>
@@ -1529,7 +1066,7 @@ export const register: Register = on => {
 
     return (
       <Box borderStyle="round" borderColor="claude" paddingX={1} columnGap={1} flexWrap="nowrap" alignItems="center">
-        <Svg source={avatarSvg(chosenSkin, { seed: MASCOT, mood })} alt={mood === 'working' ? 'Working' : 'Waiting'} width={40} />
+        <Svg source={avatarSvg(chosenSkin, { seed: MASCOT, mood })} alt={mood === 'working' ? 'Working' : 'Idle'} width={40} />
         <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
           <Text weight="semibold" wrap="truncate-end">
             {headline}
@@ -1541,7 +1078,6 @@ export const register: Register = on => {
             {done}/{total}
           </Text>
         )}
-        {waitingOpen.length > 0 && <Button key="waiting" plain onPress={() => void showWaiting($)} label={waitingLabel} />}
         <Button key="agents" plain onPress={() => openPane($)} label={crew} />
         <Button key="close" plain dimColor role="dismiss" onPress={close} label="✕" />
       </Box>
@@ -1558,13 +1094,7 @@ export const register: Register = on => {
   // it is doing or what it answered, then the small print (model, cost).
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const [chosenView, snap, contextOpened, waitList, copiedId] = await Promise.all([
-      read($, view),
-      read($, context),
-      read($, contextOpen),
-      read($, waiting),
-      read($, waitingCopied),
-    ])
+    const [chosenView, snap, contextOpened] = await Promise.all([read($, view), read($, context), read($, contextOpen)])
     const [rows, mainTokens, archived, clock, list, name, opened, chosenId, chosenSkin] = await Promise.all([
       read($, agents),
       read($, main),
@@ -1609,61 +1139,20 @@ export const register: Register = on => {
       return <Markdown key={key} text={text} pressableLinks={[href]} onLinkPress={() => void onPress()} />
     }
 
-    // One line of actions: Markdown links in the editor, which draws a Button
-    // as a bordered native button; Buttons in the terminal. Several links share
-    // one Markdown, so the line stays one block the row's nowrap can hold.
-    const actions = (key: string, parts: readonly Action[], lead?: string) => {
-      if (isTerminal) {
-        return (
-          <Box key={key} flexWrap="nowrap" columnGap={2}>
-            {lead !== undefined && (
-              <Box flexShrink={1} minWidth={0}>
-                <Text dimColor wrap="truncate-end">
-                  {lead}
-                </Text>
-              </Box>
-            )}
-            {parts.map(p => (
-              <Button key={`${key}-${p.id}`} plain dimColor onPress={() => void p.onPress()} label={p.label} />
-            ))}
-          </Box>
-        )
-      }
-
-      const hrefOf = (p: Action) => linkHref(`${key}-${p.id}`)
-      const links = parts.map(p => `[${escapeMd(p.label)}](${hrefOf(p)})`).join(' · ')
-      const text = lead !== undefined ? `~~${escapeMd(lead)}~~ · ${links}` : links
-
-      return (
-        <Markdown
-          key={key}
-          text={text}
-          dimColor={lead !== undefined}
-          pressableLinks={parts.map(hrefOf)}
-          onLinkPress={pressed => void parts.find(p => hrefOf(p) === pressed.href)?.onPress()}
-        />
-      )
-    }
-
     // --- the switch between the views ---
     // Each tab says its news, so the other view need not be opened to see it:
-    // how many agents run, how full the window is, how much waits on the person.
+    // how many agents run, how full the window is.
     const runningCount = rows.filter(isRunning).length
-    const waitingCount = openItems(waitList).length
     const tabNews: Record<PaneView, string> = {
       agents: runningCount > 0 ? `● ${runningCount}` : rows.length > 0 ? `${rows.length}` : '',
       context: snap.tokens !== null && snap.window > 0 ? percent(snap.tokens, snap.window) : '',
-      waiting: waitingCount > 0 ? `● ${waitingCount}` : '',
     }
-    // The badge that asks for the person: agents running in green, items
-    // waiting on them in the accent, the rest quiet.
-    const newsColor = (id: PaneView) =>
-      id === 'agents' && runningCount > 0 ? 'success' : id === 'waiting' && waitingCount > 0 ? ACCENT : 'secondaryText'
+    // Agents running in green, the rest quiet.
+    const newsColor = (id: PaneView) => (id === 'agents' && runningCount > 0 ? 'success' : 'secondaryText')
     const TABS: [PaneView, string, string][] = [
       // Letters: the agent rows on the Agents view already take 1-9.
       ['agents', 'Agents', 'a'],
       ['context', 'Context', 'c'],
-      ['waiting', 'Waiting', 'w'],
     ]
     const tab = ([id, label, hotkey]: [PaneView, string, string]) => {
       const isOn = chosenView === id
@@ -1689,7 +1178,7 @@ export const register: Register = on => {
           {label}
           {news ? ' ' : null}
           {news ? (
-            <Text tabular color={isOn ? undefined : newsColor(id)} weight={id === 'waiting' && waitingCount > 0 ? 'semibold' : undefined}>
+            <Text tabular color={isOn ? undefined : newsColor(id)}>
               {news}
             </Text>
           ) : null}
@@ -1718,54 +1207,6 @@ export const register: Register = on => {
             open: contextOpened,
             toggle: name_ => update($, contextOpen, l => (l.includes(name_) ? l.filter(n => n !== name_) : [...l, name_])),
             link: (key, label, onPress) => link(key, label, onPress),
-          })}
-        </Box>
-      )
-    }
-
-    if (chosenView === 'waiting') {
-      const at = (await quiet(() => $.clock.now())) ?? clock
-      const resolveNow = async (ids: number[]) => {
-        const t = await $.clock.now()
-
-        await changeWaiting($, l => resolveIds(l, ids, 'you', t).list)
-      }
-
-      return (
-        <Box flexDirection="column" rowGap={1}>
-          {tabs}
-          {waitingView({
-            els,
-            isTerminal,
-            list: waitList,
-            now: at,
-            accent: ACCENT,
-            hover: HOVER,
-            mascot: Svg ? <Svg source={avatarSvg(chosenSkin, { seed: MASCOT, mood: 'happy' })} alt="Nothing waiting" width={60} /> : null,
-            actions,
-            copiedId,
-            // The reply goes out with the id, so Claude resolves the right item.
-            // Where no prompt box takes it (the editor draws its own), the
-            // clipboard does, and the row says so for a few seconds.
-            reply: async item => {
-              const text = `Re #${item.id} (${item.question}): `
-              const box = await quiet(() => $.prompt.read())
-              const filled = await quiet(() => $.prompt.fill(box?.text.trim() ? { text: `\n${text}`, mode: 'append' } : { text }))
-
-              if (filled?.isFilled) {
-                return
-              }
-
-              const copied = await quiet(() => copy(text))
-
-              if (copied?.isCopied) {
-                await update($, waitingCopied, () => item.id)
-                $.clock.after(5000, () => void update($, waitingCopied, id => (id === item.id ? 0 : id)).catch(() => undefined))
-              }
-            },
-            done: item => resolveNow([item.id]),
-            undo: item => changeWaiting($, l => reopenId(l, item.id)),
-            clearAll: () => resolveNow(openItems(waitList).map(i => i.id)),
           })}
         </Box>
       )
