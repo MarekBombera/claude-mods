@@ -22,9 +22,11 @@ Then start a new session, or run `/reload-plugins`. The plugins need a Claude Co
 
 ## Plugins
 
-| Plugin                           | What it does                                                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| [progress](./progress/README.md) | A band above the prompt with the current task, and a panel with three tabs: Agents, Context, and Waiting for your answers. |
+### [progress](./progress/README.md)
+
+A band above the prompt with the current task, and a panel with three tabs: Agents, Context, and Waiting for your answers. Each running subagent gets its own crab, bot or ghost avatar.
+
+<a href="./progress/README.md"><img src="./progress/media/agents.png" alt="The progress panel's Agents tab: crab avatars for each subagent, with model, status, and token use" width="360"></a>
 
 ## License
 
